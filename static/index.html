@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>多智能体协作与自动化业务处理平台</title>
+<style>
+  *{box-sizing:border-box} body{margin:0;font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;background:#f4f6fb;color:#1c2430}
+  header{background:#16213a;color:#fff;padding:18px 28px} header h1{margin:0;font-size:20px} header p{margin:4px 0 0;opacity:.75;font-size:13px}
+  main{max-width:1100px;margin:20px auto;padding:0 16px;display:grid;grid-template-columns:380px 1fr;gap:16px}
+  @media(max-width:820px){main{grid-template-columns:1fr}}
+  .card{background:#fff;border-radius:12px;padding:18px;box-shadow:0 2px 10px rgba(20,30,60,.07);margin-bottom:16px}
+  .card h2{margin:0 0 12px;font-size:15px}
+  select,textarea,input{width:100%;padding:9px 11px;border:1px solid #d5dbe8;border-radius:8px;font-size:14px;margin-bottom:10px}
+  textarea{min-height:90px;resize:vertical}
+  button{background:#2f6bff;color:#fff;border:0;padding:10px 18px;border-radius:8px;font-size:14px;cursor:pointer}
+  button:disabled{opacity:.5} button.ghost{background:#eef2fb;color:#2f4a8a} button.danger{background:#e5484d}
+  .tpl{font-size:12px;color:#66738c;margin:-4px 0 10px}
+  .pipe{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:8px 0}
+  .node{padding:6px 12px;border-radius:999px;background:#eef2fb;font-size:13px;border:2px solid transparent}
+  .node.ok{background:#e3f6e8;border-color:#35b26f}.node.wait{background:#fff3d6;border-color:#e8a13a}
+  .node.fail{background:#fde8e8;border-color:#e5484d}.arrow{color:#9aa7c2}
+  .trace{border-left:3px solid #d5dbe8;padding:6px 0 6px 14px;margin-left:6px;position:relative;font-size:13px}
+  .trace b{font-size:13px}.trace .meta{color:#66738c;font-size:12px}
+  pre{white-space:pre-wrap;background:#f7f9fd;border:1px solid #e3e9f4;border-radius:8px;padding:12px;font-size:13px;line-height:1.6}
+  .badge{display:inline-block;padding:2px 10px;border-radius:999px;font-size:12px;background:#eef2fb}
+  .badge.wait{background:#fff3d6}.badge.done{background:#e3f6e8}
+  .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+  .taskitem{padding:8px 10px;border:1px solid #e3e9f4;border-radius:8px;margin-bottom:8px;cursor:pointer;font-size:13px}
+  .taskitem:hover{background:#f7f9fd}
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <h1>多智能体协作与自动化业务处理平台</h1>
+    <p>规划 → 检索 → 执行 → 写作 → 审核 → 人工审批 · 工具调用 · 执行轨迹全记录
+       <span v-if="health">· 当前模式：{{ health.mode === 'llm' ? 'LLM' : '离线规则（免 Key）' }}</span></p>
+  </header>
+  <main>
+    <section>
+      <div class="card">
+        <h2>提交任务</h2>
+        <select v-model="template" @change="useExample">
+          <option v-for="t in templates" :key="t.id" :value="t.id">{{ t.name }}</option>
+        </select>
+        <div class="tpl" v-if="currentTpl">{{ currentTpl.desc }}{{ currentTpl.requires_approval ? '（含人工审批）' : '' }}</div>
+        <textarea v-model="input" placeholder="描述任务…"></textarea>
+        <div class="row">
+          <button :disabled="loading || !input.trim()" @click="submit">运行多智能体流水线</button>
+        </div>
+      </div>
+      <div class="card">
+        <h2>历史任务</h2>
+        <div v-if="!tasks.length" class="tpl">暂无任务</div>
+        <div class="taskitem" v-for="t in tasks" :key="t.id" @click="loadTask(t.id)">
+          <span class="badge" :class="{wait:t.status==='waiting_approval',done:t.status==='completed'}">{{ statusText(t.status) }}</span>
+          {{ t.input.slice(0, 36) }}…
+        </div>
+      </div>
+    </section>
+    <section>
+      <div class="card" v-if="task">
+        <h2>智能体流水线
+          <span class="badge" :class="{wait:task.status==='waiting_approval',done:task.status==='completed'}">{{ statusText(task.status) }}</span>
+        </h2>
+        <div class="pipe">
+          <template v-for="(n,i) in pipeline" :key="n.node">
+            <span v-if="i" class="arrow">→</span>
+            <span class="node" :class="n.cls">{{ n.agent }}</span>
+          </template>
+        </div>
+        <div v-if="task.plan.length"><b>规划：</b>{{ task.plan.join(' → ') }}</div>
+        <div v-if="task.review"><b>审核得分：</b>{{ task.review.score }}
+          <span v-if="task.review.issues.length">（{{ task.review.issues.join('；') }}）</span></div>
+        <div v-if="task.tool_calls.length" class="tpl">
+          工具调用：{{ task.tool_calls.map(c=>c.tool).join('、') }}</div>
+      </div>
+      <div class="card" v-if="task && task.status==='waiting_approval'">
+        <h2>⏸ 等待人工审批</h2>
+        <p>待执行高风险动作：<b>{{ task.pending_approval.tool }}</b>
+           （{{ task.pending_approval.reason }}）</p>
+        <pre>{{ task.draft }}</pre>
+        <div class="row">
+          <button @click="approve('approved')">批准并发送</button>
+          <button class="danger" @click="approve('rejected')">驳回</button>
+        </div>
+      </div>
+      <div class="card" v-if="task && task.final_result">
+        <h2>最终结果</h2><pre>{{ task.final_result }}</pre>
+      </div>
+      <div class="card" v-if="task">
+        <h2>执行轨迹（可回放）</h2>
+        <div class="trace" v-for="tr in task.traces" :key="tr.id">
+          <b>#{{ tr.seq }} {{ tr.agent }}</b>
+          <span class="badge">{{ tr.status }}</span>
+          <div>{{ tr.detail.summary || (tr.detail.action ? '待审批：'+tr.detail.action.tool : '') || tr.detail.error || '' }}</div>
+          <div class="meta">{{ tr.node }} · {{ tr.duration_ms.toFixed(1) }} ms</div>
+        </div>
+      </div>
+      <div class="card" v-else><h2>使用说明</h2>
+        <p>选一个任务模板提交，即可看到多智能体流水线、工具调用与审批暂停/恢复全过程。
+           客户咨询与销售周报模板会在对外发送前暂停，等待你批准。</p></div>
+    </section>
+  </main>
+</div>
+<script src="/static/vendor/vue.global.prod.js"></script>
+<script>
+const { createApp } = Vue;
+createApp({
+  data: () => ({ templates: [], template: 'customer_consult', input: '',
+                 task: null, tasks: [], health: null, loading: false }),
+  computed: {
+    currentTpl() { return this.templates.find(t => t.id === this.template); },
+    pipeline() {
+      const order = [['planner','规划Agent'],['retriever','检索Agent'],['executor','执行Agent'],
+                     ['writer','写作Agent'],['reviewer','审核Agent'],['approval_gate','审批门'],['finalizer','收尾']];
+      const byNode = {};
+      (this.task?.traces || []).forEach(tr => { byNode[tr.node] = tr.status; });
+      return order.map(([node, agent]) => ({
+        node, agent,
+        cls: byNode[node] === 'ok' || byNode[node] === 'approved' ? 'ok'
+           : byNode[node] === 'waiting_approval' ? 'wait'
+           : byNode[node] === 'failed' ? 'fail' : '' }));
+    }
+  },
+  methods: {
+    statusText(s) { return {running:'运行中',waiting_approval:'等待审批',completed:'已完成',failed:'失败'}[s] || s; },
+    useExample() { if (this.currentTpl) this.input = this.currentTpl.example; },
+    async refreshTasks() { this.tasks = await (await fetch('/api/tasks')).json(); },
+    async submit() {
+      this.loading = true;
+      try {
+        const r = await fetch('/api/tasks', { method: 'POST',
+          headers: {'Content-Type':'application/json'},
+          body: JSON.stringify({ template: this.template, input: this.input }) });
+        this.task = await r.json(); await this.refreshTasks();
+      } finally { this.loading = false; }
+    },
+    async approve(decision) {
+      const r = await fetch(`/api/tasks/${this.task.id}/approve`, { method: 'POST',
+        headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({ decision }) });
+      this.task = await r.json(); await this.refreshTasks();
+    },
+    async loadTask(id) { this.task = await (await fetch(`/api/tasks/${id}`)).json(); }
+  },
+  async mounted() {
+    this.health = await (await fetch('/api/health')).json();
+    this.templates = await (await fetch('/api/templates')).json();
+    this.useExample(); await this.refreshTasks();
+  }
+}).mount('#app');
+</script>
+</body>
+</html>
