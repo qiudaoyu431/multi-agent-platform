@@ -103,4 +103,3 @@ python -m venv .venv && .venv/bin/pip install -r requirements.txt
 - `send_notification` 在演示环境只记录发送动作，不真实外发。
 - 任务同步执行；长任务生产化应改为队列异步 + WebSocket 推送轨迹。
 
-面试讲解见 [docs/面试讲解.md](docs/面试讲解.md)。
