@@ -1,6 +1,6 @@
 """轻量图执行器：节点 + 条件边 + 检查点暂停/恢复 + 节点重试。
 
-与 LangGraph 的对应关系（面试可讲）：
+与 LangGraph 的对应关系：
 - 本模块 Graph        ≈ LangGraph StateGraph
 - state(dict)         ≈ GraphState（TypedDict），节点返回增量更新合并进 state
 - add_node/add_edge   ≈ 同名 API；条件边函数返回下一节点名
